@@ -426,6 +426,15 @@ def _trace(data: dict[str, Any], payload: dict[str, Any]) -> None:
 def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     data: dict[str, Any] = {}
 
+    # Cleared per invocation. These are module globals set inside _rank_context,
+    # so a call that failed before ranking - bad URL, HTTP error, wrong content
+    # type - used to have _trace print the PREVIOUS invocation's best_line as if
+    # it belonged to this one. These logs are the only visibility into a run, so a
+    # stale line is worse than no line.
+    global _LAST_BEST, _LAST_RARE
+    _LAST_BEST = ""
+    _LAST_RARE = []
+
     try:
         data = _unwrap_event(event)
         payload = _solve(data)

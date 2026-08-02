@@ -3,9 +3,35 @@
 Every claim below was produced by running `tests/examine.py`, not by reading
 alone. The test id in brackets is where the evidence is.
 
+## Status
+
+| # | Finding | State |
+|---|---------|-------|
+| 1 | Response shapes disagree across the three lambdas | **Not changed on purpose** — the evidence says it is not a live defect |
+| 2 | Key/door ids hardcoded, unknown door walked as floor | Fixed |
+| 3 | `15% of 200` answers `15` | Fixed |
+| 4 | `Is 97 prime?` answers `1` | Fixed |
+| 5 | Census cannot name coins, spikes or traps | Fixed |
+| 6 | "How many challenges" counts coins, spikes, keys, doors | Open — needs a ruling on what the game means |
+| 7 | `Blue Key ... ` filed silently as the red key | Open |
+| 8 | A missing colon in a key handover is a 400 | Open |
+| 9 | Out-of-range square falls back to a tile count | Open — latent on a 10×10 board |
+| 10 | Webscraper logs the previous request's `best_line` on failure | Fixed |
+| 11–13 | Prompt wording, unused `_refuse`, dead code, SSRF/zip-bomb notes | Open |
+
+Items 7 and 8 are left open deliberately: both are speculative until the live
+wording is known, and 8 in particular cannot be relaxed carelessly. Making the
+colon optional in the shared `KEY_STATEMENT` would make `_reveal_key` parse a door
+question such as *"Red Key 1 is what?"* as a key whose value is `what?`. It needs
+a separate, stricter pattern for `store_key` alone, which is worth doing with the
+real phrasing in hand rather than guessed at.
+
 ## Severity 1 — costing points now
 
-### 1. The prompt reads `response.answer`; pathfinding never exposes it
+### 1. Response shapes disagree — but do NOT "fix" this blind
+
+*(Downgraded after re-reading the evidence. Recorded here because the first pass
+had it as the top finding and that was wrong.)*
 
 `pathfinding.lambda_handler` always returns:
 
@@ -14,15 +40,28 @@ alone. The test id in brackets is where the evidence is.
 ```
 
 `mathsolver` and `webscraper` return the payload **directly** and only wrap it
-when the event carries `requestContext` or `httpMethod`. So `response.answer`
-resolves for MathSolve and does not resolve for Pathfinding — there it is
-`json.loads(response.body).answer`.
+when the event carries `requestContext` or `httpMethod`. So a literal reading of
+`response.answer` resolves for MathSolve and not for Pathfinding, where it would
+be `json.loads(response.body).answer`. The prompt states once, for all tool
+rules: *"Every rule that names a tool returns response.answer and nothing else."*
+Taken literally that is true for one tool in three.
 
-The prompt states, once, for all tool rules: *"Every rule that names a tool
-returns response.answer and nothing else."* That is true for one of three tools.
+**Why it is not the live bug it looks like.** The comments in
+`pathfinding/lambda_function.py` record measured outcomes that can only have come
+from the agent successfully reading this Lambda's response: *"six wins and two
+losses across four runs and eight door attempts"*, and a `swift` fallthrough
+scoring *"11 moves and 4,350 against 16,950 for the full tour"*. The door and the
+route both come out of this handler. If `answer` were unreachable, none of those
+numbers could exist.
 
-**Fix:** give pathfinding the same `_response(payload, event)` helper the other
-two use, so all three agree.
+So the platform is evidently unwrapping `body` already — the ordinary API Gateway
+proxy contract. The inconsistency is real as documentation, and untrue as a
+defect.
+
+**Recommendation:** leave it alone mid-competition. Changing the response shape
+of the one tool with a measured win record, on a theory the measurements
+contradict, risks everything and gains nothing verifiable. If it is ever touched,
+add the payload keys *alongside* `statusCode`/`body` rather than replacing them.
 
 ### 2. Key and door ids are hardcoded
 
@@ -39,8 +78,16 @@ failure the module docstring records as *"doors were floor, so both were reached
 with no key: 1,000 coins and 5 lives each."* The protection only covers the two
 ids seen so far.
 
-**Fix:** derive the gate structurally — `c3x` is a door, `c4x` is a key, pair on
-the trailing digit — and keep the explicit dict as an override.
+**Fixed.** `_register_gates(grid)` derives the pairs from the ids on the board —
+`c4n` is a key, `c3n` is the door it opens — and runs before any planning.
+`KEY_DOORS` is kept as an override so a board using the known ids is unchanged.
+
+Verified: [T2] the c42/c32 board now plans the same 38 moves with 0 lives lost
+and no door entered without its key. [T2b] one key and one door left over with
+numbers that disagree are paired with each other. [T2c] a door with no key
+anywhere is reported in a new `unpaired_doors` field and crossed as floor rather
+than sealed, because sealing it would abort the whole route — visible instead of
+silent.
 
 ### 3. `What is 15% of 200?` answers `15`
 
@@ -49,9 +96,11 @@ modulo, so `15 % 200` evaluates to 15. No error, no warning. By the file's own
 standard this is the worst possible output: *"A wrong number that looks right is
 the worst thing this tool can produce, because nothing downstream can tell."*
 
-**Fix:** in `_normalise_math_text`, rewrite `N% of M` to `N*M/100` before the
-character sanitiser runs, and treat a surviving bare `%` as unsupported unless
-the text actually said `mod`.
+**Fixed.** `_normalise_math_text` now rewrites `N% of M` (and `N percent of M`)
+to `(N/100)*M` before the sanitiser ever sees the percent sign.
+
+Verified [T8]: `15% of 200` → `30`, `15 percent of 200` → `30`, and `17 % 5` → `2`,
+so the symbol still means modulo where it genuinely is one.
 
 ### 4. `Is 97 prime?` answers `1`
 
@@ -59,7 +108,8 @@ Evidence [T8]. `_solve_question` returns `int(_is_prime(...))`. The prompt
 returns `response.answer` verbatim, so the agent replies `1` to a yes/no
 question.
 
-**Fix:** return `"Yes"` / `"No"` for the primality branch.
+**Fixed.** The primality branch returns `"Yes"` / `"No"`. Verified [T8]:
+`Is 97 prime?` → `Yes`, `Is 91 prime?` → `No`.
 
 ## Severity 2 — the tool goes quiet when it should answer
 
@@ -74,9 +124,13 @@ The prompt has a fallback (*"If the reply carries counts instead of an answer,
 read from those counts"*), but that hands the model a dict and asks it to guess
 which tile id means "spike" — exactly the guessing the tool exists to prevent.
 
-**Fix:** add `"c8": ("spike", "spikes", "trap", "traps")` and
-`"c7": ("coin", "coins", "gold")` to `ROLE_WORDS`; the existing
-`if value in known` check already keeps it board-specific.
+**Fixed.** `ROLE_WORDS` gains `c8` → spike/trap/damage and `c7` → coin/gold/money.
+The existing `if value in known` check keeps it board-specific, and the
+board-specific claim was already being made by `SPIKE_VALUES` / `COIN_VALUES` at
+the top of the file.
+
+Verified [T4]: `How many spikes are on the board?` → `1`,
+`How many coins are on the map?` → `13`, `How many traps did you see?` → `1`.
 
 ### 6. "How many challenges" counts coins, spikes, keys and doors
 
@@ -121,8 +175,10 @@ a fall-through.
 `_LAST_BEST` and `_LAST_RARE` are module globals set inside `_rank_context`. If
 `_solve` raises before ranking (bad URL, HTTP error, wrong content type),
 `_trace` still prints whatever the last successful call left there. Since these
-logs are the only visibility into the run, that is actively misleading. Reset
-both at the top of `lambda_handler`.
+logs are the only visibility into the run, that is actively misleading.
+
+**Fixed.** Both are cleared at the top of `lambda_handler`, so a failed scrape
+logs an empty `best_line` instead of the previous request's.
 
 ### 11. Prompt rule 4 contradicts the prompt's own rule ordering
 

@@ -207,6 +207,22 @@ def _normalise_math_text(question: str) -> str:
     text = question.lower().strip()
     text = text.replace(",", "").replace("_", "")
 
+    # "15% of 200" is a multiplication, not a modulo.
+    #
+    # The character sanitiser at the end of _solve_question keeps %, and
+    # _safe_eval maps ast.Mod to the modulo operator, so this question used to
+    # evaluate 15 % 200 and answer 15 instead of 30. No error was raised, which
+    # by this file's own standard is the worst thing it can produce: a wrong
+    # number that looks right, with nothing downstream able to tell.
+    #
+    # Rewritten here, before the sanitiser ever sees the percent sign. A bare
+    # "17 % 5" is left alone, because there the symbol really does mean modulo.
+    text = re.sub(
+        r"(\d+(?:\.\d+)?)\s*(?:%|percent|per\s*cent)\s+of\s+",
+        r"(\1/100)*",
+        text,
+    )
+
     # The instruction about how many digits to return is not part of the sum, and its
     # number must not be swept into the expression. "2 to the power 500? last 6 digits"
     # became "2**500 6", which parses as nothing at all.
@@ -276,7 +292,7 @@ def _factorial_mod(n: int, modulus: int) -> int:
     return result
 
 
-def _solve_question(question: str) -> int | float:
+def _solve_question(question: str) -> int | float | str:
     text = _normalise_math_text(question)
     body, modulus = _split_modulus(text)
 
@@ -322,9 +338,13 @@ def _solve_question(question: str) -> int | float:
         return result % modulus if modulus else result
 
     # Is N prime
+    #
+    # Answered with int(...) until now, so the agent replied "1" to a yes/no
+    # question. The prompt returns response.answer verbatim and is forbidden from
+    # reformatting it, so the wording has to be right here.
     primality = re.search(r"\bis\s+(\d+)\s+(?:a\s+)?prime", body)
     if primality:
-        return int(_is_prime(int(primality.group(1))))
+        return "Yes" if _is_prime(int(primality.group(1))) else "No"
 
     # Factorial, written either as N! or as "factorial of N"
     factorial = re.search(r"(\d+)\s*!", body) or re.search(
@@ -470,7 +490,7 @@ DIGIT_REQUEST_RE = re.compile(
 )
 
 
-def _keep_last_digits(result: int | float, question: str) -> int | float:
+def _keep_last_digits(result: int | float | str, question: str) -> int | float | str:
     match = DIGIT_REQUEST_RE.search(question)
 
     if not match:
