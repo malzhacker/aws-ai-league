@@ -53,8 +53,10 @@ GRID = [
 STEP = {"up": (-1, 0), "down": (1, 0), "left": (0, -1), "right": (0, 1)}
 
 
-def simulate(grid, start, path):
+def simulate(grid, start, path, pairs=None):
     """Walk the path and report what the game would score."""
+    pairs = pairs or {"c40": "c30", "c41": "c31"}
+    door_key = {door: key for key, door in pairs.items()}
     r, c = start
     lives_lost, seen_spikes, order, visited = 0, set(), [], {start}
     keys = set()
@@ -72,10 +74,10 @@ def simulate(grid, start, path):
         if tile in ("c8", "spike") and (r, c) not in seen_spikes:
             seen_spikes.add((r, c))
             lives_lost += 1
-        if tile in ("c40", "c41"):
+        if tile in pairs:
             keys.add(tile)
-        if tile in ("c30", "c31"):
-            needed = "c40" if tile == "c30" else "c41"
+        if tile in door_key:
+            needed = door_key[tile]
             if needed not in keys:
                 problems.append(
                     f"move {i} entered door {tile} at {(r, c)} WITHOUT {needed}")
@@ -110,16 +112,28 @@ print("T2  SAME board, ids c42/c32 instead of c40/c30")
 alt = [[{"c40": "c42", "c30": "c32"}.get(t, t) for t in row] for row in GRID]
 code, out = call(pf, {"action": "solve", "map": alt, "start": "A3",
                       "strategy": "COLLECT_ALL"})
-print("status:", code, "| steps:", out.get("steps"))
-if "answer" in out:
-    r, c, hit = 2, 0, False
-    for move in out["answer"]:
-        dr, dc = STEP[move]
-        r, c = r + dr, c + dc
-        if alt[r][c] == "c32":
-            hit = True
-            break
-    print("walked onto door c32 with no key requirement:", hit)
+print("status:", code, "| steps:", out.get("steps"),
+      "| unpaired_doors:", out.get("unpaired_doors"))
+print(json.dumps(simulate(alt, (2, 0), out["answer"],
+                          pairs={"c42": "c32", "c41": "c31"}), indent=2))
+
+print("=" * 74)
+print("T2b one key and one door left over with numbers that disagree")
+odd = [[{"c30": "c32"}.get(t, t) for t in row] for row in GRID]
+code, out = call(pf, {"action": "solve", "map": odd, "start": "A3",
+                      "strategy": "COLLECT_ALL"})
+print("status:", code, "| unpaired_doors:", out.get("unpaired_doors"),
+      "| problems:", simulate(odd, (2, 0), out["answer"],
+                              pairs={"c40": "c32", "c41": "c31"})["problems"])
+
+print("=" * 74)
+print("T2c a door whose key is on no square at all")
+orphan = [[{"c30": "c32", "c40": "c7"}.get(t, t) for t in row] for row in GRID]
+code, out = call(pf, {"action": "solve", "map": orphan, "start": "A3",
+                      "strategy": "COLLECT_ALL"})
+print("status:", code, "| unpaired_doors:", out.get("unpaired_doors"),
+      "| route still produced:", bool(out.get("answer")),
+      "-> reported, not sealed, so the run continues")
 
 print("=" * 74)
 print("T3  census: 'How many coins are on the map?'")
@@ -135,7 +149,9 @@ for q in ["How many c7 tiles are on the map?",
           "Where is the treasure?",
           "How many challenges are on the map?",
           "How many walls are there?",
-          "How many spikes are on the board?"]:
+          "How many spikes are on the board?",
+          "How many coins are on the map?",
+          "How many traps did you see?"]:
     code, out = call(pf, {"action": "get_census", "question": q})
     got = out.get("answer", "(no answer, fields: %s)" % sorted(out))
     print(f"  {q!r:44} -> {got}")
@@ -171,6 +187,9 @@ for q in ["What is the 500th Fibonacci number? Return only the last 10 digits.",
           "How many primes are below 100?",
           "What is 100! modulo 1000000007?",
           "What is 15% of 200?",
+          "What is 15 percent of 200?",
+          "Is 91 prime?",
+          "What is 17 % 5?",
           "What is the square root of 144?",
           "What is 2 to the power of 100 modulo 1000000007?",
           "What is the sum of the first 100 positive integers?"]:

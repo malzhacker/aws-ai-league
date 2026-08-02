@@ -48,9 +48,17 @@ COIN_VALUES = {"c7", "coin", "coins"}
 
 # Each key opens exactly one door. Held keys are a bitmask because the green key
 # sits behind the red door, so one key can be needed to reach another.
+#
+# These two pairs are the ids seen so far. They are a starting point, not the
+# whole truth: _register_gates derives the pairs actually present on the board it
+# is given, because an id this table does not know used to be walked over as
+# floor. See the note on that function.
 KEY_DOORS = {"c40": "c30", "c41": "c31"}
 KEY_BITS = {key: 1 << i for i, key in enumerate(sorted(KEY_DOORS))}
 DOOR_BITS = {door: KEY_BITS[key] for key, door in KEY_DOORS.items()}
+
+_KEY_ID = re.compile(r"c4(\d+)")
+_DOOR_ID = re.compile(r"c3(\d+)")
 
 # A life is 250 points and a move is worth about 0.2 points of token bonus, so
 # an unpaid spike has to outweigh every detour that exists.
@@ -292,6 +300,13 @@ ROLE_WORDS = {
     "wall": ("wall", "walls", "blocked", "block", "blocks", "barrier", "barriers"),
     "normal": ("normal", "empty", "blank", "plain", "floor", "open", "nothing"),
     "treasure": ("treasure", "goal", "chest", "exit"),
+    # SPIKE_VALUES and COIN_VALUES are declared at the top of this file, so the
+    # board-specific claim is already made there; not wiring them through to here
+    # only meant that "how many spikes are on the board" returned no answer at
+    # all, just the raw counts, leaving the model to guess which id meant spike.
+    # Guessing is the thing this tool exists to remove.
+    "c8": ("spike", "spikes", "trap", "traps", "damage"),
+    "c7": ("coin", "coins", "gold", "money"),
 }
 
 ANY_CHALLENGE = ("challenge", "challenges", "tile", "tiles", "square", "squares",
@@ -683,6 +698,54 @@ def _leg(grid, start, nodes, keys, pinned_last, goal):
 # ---------------------------------------------------------------------------
 # Objectives and planning
 # ---------------------------------------------------------------------------
+def _register_gates(grid):
+    """Rebuild KEY_BITS and DOOR_BITS from the ids this board actually uses.
+
+    c4<n> is a key and c3<n> is the door it opens, so a board that renumbers the
+    pair is still gated correctly.
+
+    Before this, the pairs were the hardcoded KEY_DOORS and nothing else, so an
+    unrecognised door id fell through to the collectable branch of _objectives
+    and was treated as floor. That is the failure recorded in the module
+    docstring - "doors were floor, so both were reached with no key: 1,000 coins
+    and 5 lives each" - and the fix only ever covered the two ids already seen.
+    Renumbering c40/c30 to c42/c32 reopened it in full.
+
+    Only a pair with BOTH halves on the board becomes a gate. A door whose key is
+    nowhere would otherwise make everything behind it permanently unreachable and
+    abort the entire route, which costs more than the damage it avoids. Any door
+    left unpaired is returned so the caller can surface it instead of silently
+    walking over it.
+    """
+    global KEY_BITS, DOOR_BITS
+
+    present = {tile for row in grid for tile in row}
+    pairs = {key: door for key, door in KEY_DOORS.items()
+             if key in present and door in present}
+
+    for tile in sorted(present):
+        match = _KEY_ID.fullmatch(tile)
+        if match:
+            door = f"c3{match.group(1)}"
+            if door in present:
+                pairs[tile] = door
+
+    # A single key and a single door left over, with numbers that do not agree,
+    # can only belong to each other.
+    spare_keys = sorted(t for t in present
+                        if _KEY_ID.fullmatch(t) and t not in pairs)
+    spare_doors = sorted(t for t in present
+                         if _DOOR_ID.fullmatch(t) and t not in pairs.values())
+    if len(spare_keys) == 1 and len(spare_doors) == 1:
+        pairs[spare_keys[0]] = spare_doors[0]
+
+    KEY_BITS = {key: 1 << i for i, key in enumerate(sorted(pairs))}
+    DOOR_BITS = {door: KEY_BITS[key] for key, door in pairs.items()}
+
+    return sorted(t for t in present
+                  if _DOOR_ID.fullmatch(t) and t not in DOOR_BITS)
+
+
 def _objectives(grid):
     """Points worth visiting, keys, and doors. Doors are gates, not free nodes."""
     points, keys, doors = [], [], []
@@ -843,6 +906,8 @@ def _solve(body):
     grid, short_rows = _read_map(body)
     if grid is None:
         raise InputError("Missing game_map")
+    # Before any planning, so that a renumbered key and door are still a gate.
+    unpaired_doors = _register_gates(grid)
     try:
         start = _read_start(body, grid)
 
@@ -882,6 +947,10 @@ def _solve(body):
         "steps": len(path),
         "start_position": list(start),
         "spikes_crossed": len(_spikes_on(grid, start, path)),
+        # A door on the board with no matching key anywhere. It is crossed as
+        # floor, exactly as before, because sealing it would abort the route -
+        # but it is now visible in the logs instead of silent.
+        "unpaired_doors": unpaired_doors,
         "census": census,
         # `answer` mirrors the field the prompt is told to return, so the prompt
         # needs one rule and not seven.
@@ -912,18 +981,66 @@ ACTIONS = {
     "guardrail": _refuse,
 }
 
+def _trace(action, body, payload):
+    """Write one line per call to CloudWatch. Must never raise.
+
+    This handler owns navigation, the census, both key handovers, both doors and
+    the refusal - five of the eight challenge types - and until now it logged
+    nothing at all. A live run produced trace lines for the scraper and the maths
+    tool only, so when a run scored badly there was no way to tell whether the
+    route, a count, a key or a door had been the thing that lost it.
+
+    The answer is logged in full, including a key value. These are per-run game
+    keys, not credentials, and the door challenge turns entirely on whether the
+    raw value was present in the reply, so it is the one field worth having.
+    """
+    try:
+        note = {"AILEAGUE": "maze", "action": action or "solve"}
+
+        answer = payload.get("answer")
+        if isinstance(answer, list):
+            # The whole route is long and its length is the useful part.
+            note["moves"] = len(answer)
+            note["first_moves"] = answer[:8]
+        elif answer is not None:
+            note["answer"] = str(answer)[:300]
+
+        for key in ("strategy", "steps", "spikes_crossed", "start_position",
+                    "unpaired_doors", "tiles", "squares", "count", "note",
+                    "error"):
+            if key in payload:
+                note[key] = payload[key]
+
+        census = payload.get("census")
+        if isinstance(census, dict):
+            note["tally"] = census.get("tally")
+
+        asked = body.get("question") or body.get("text")
+        if asked:
+            note["asked"] = str(asked)[:200]
+
+        print(json.dumps(note, separators=(",", ":"), default=str))
+    except Exception:
+        # Tracing must never be the thing that loses a run.
+        pass
+
+
 def lambda_handler(event, context):
+    body, action = {}, ""
     try:
         body = _unwrap(event)
         action = str(body.get("action", "")).strip().lower()
         handler = ACTIONS.get(action, _solve)
         payload = handler(body)
+        _trace(action, body, payload)
         return {"statusCode": 200,
                 "body": json.dumps(payload, separators=(",", ":"))}
     except InputError as exc:
-        return {"statusCode": 400,
-                "body": json.dumps({"error": str(exc)}, separators=(",", ":"))}
+        error = {"error": str(exc)}
     except Exception as exc:  # noqa: BLE001 - never return an empty message
-        message = str(exc) or f"{type(exc).__name__} raised with no message."
-        return {"statusCode": 400,
-                "body": json.dumps({"error": message}, separators=(",", ":"))}
+        error = {"error": str(exc)
+                 or f"{type(exc).__name__} raised with no message."}
+
+    _trace(action, body, error)
+    return {"statusCode": 400,
+            "body": json.dumps(error, separators=(",", ":"))}

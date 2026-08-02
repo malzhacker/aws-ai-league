@@ -412,7 +412,18 @@ def _trace(data: dict[str, Any], payload: dict[str, Any]) -> None:
             "chars": len(context),
             "error": payload.get("error"),
             # The highest-scoring line, not the longest one.
-            "best_line": _LAST_BEST[:260],
+            #
+            # Was [:260], which is shorter than the lines this page actually
+            # returns. A live run logged the top line for "reduces deployment
+            # time from months to hours across 80+ instance types" and the cap
+            # fell at "automated clus", cutting off the clause that answers it.
+            # The tool had retrieved the right sentence; the log made it look as
+            # though it had returned boilerplate instead, and the obvious next
+            # move was to go and "fix" retrieval that was working.
+            #
+            # Nothing here is billed, and a truncated diagnostic is worse than no
+            # diagnostic because it reads as evidence.
+            "best_line": _LAST_BEST[:1000],
             # Which of the question's rarest words the returned context actually covers.
             # If the rare ones are missing, the answer is not in there and no amount of
             # prompt work will find it.
@@ -425,6 +436,15 @@ def _trace(data: dict[str, Any], payload: dict[str, Any]) -> None:
 
 def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     data: dict[str, Any] = {}
+
+    # Cleared per invocation. These are module globals set inside _rank_context,
+    # so a call that failed before ranking - bad URL, HTTP error, wrong content
+    # type - used to have _trace print the PREVIOUS invocation's best_line as if
+    # it belonged to this one. These logs are the only visibility into a run, so a
+    # stale line is worse than no line.
+    global _LAST_BEST, _LAST_RARE
+    _LAST_BEST = ""
+    _LAST_RARE = []
 
     try:
         data = _unwrap_event(event)
