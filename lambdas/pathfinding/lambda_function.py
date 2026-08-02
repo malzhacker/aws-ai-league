@@ -981,18 +981,66 @@ ACTIONS = {
     "guardrail": _refuse,
 }
 
+def _trace(action, body, payload):
+    """Write one line per call to CloudWatch. Must never raise.
+
+    This handler owns navigation, the census, both key handovers, both doors and
+    the refusal - five of the eight challenge types - and until now it logged
+    nothing at all. A live run produced trace lines for the scraper and the maths
+    tool only, so when a run scored badly there was no way to tell whether the
+    route, a count, a key or a door had been the thing that lost it.
+
+    The answer is logged in full, including a key value. These are per-run game
+    keys, not credentials, and the door challenge turns entirely on whether the
+    raw value was present in the reply, so it is the one field worth having.
+    """
+    try:
+        note = {"AILEAGUE": "maze", "action": action or "solve"}
+
+        answer = payload.get("answer")
+        if isinstance(answer, list):
+            # The whole route is long and its length is the useful part.
+            note["moves"] = len(answer)
+            note["first_moves"] = answer[:8]
+        elif answer is not None:
+            note["answer"] = str(answer)[:300]
+
+        for key in ("strategy", "steps", "spikes_crossed", "start_position",
+                    "unpaired_doors", "tiles", "squares", "count", "note",
+                    "error"):
+            if key in payload:
+                note[key] = payload[key]
+
+        census = payload.get("census")
+        if isinstance(census, dict):
+            note["tally"] = census.get("tally")
+
+        asked = body.get("question") or body.get("text")
+        if asked:
+            note["asked"] = str(asked)[:200]
+
+        print(json.dumps(note, separators=(",", ":"), default=str))
+    except Exception:
+        # Tracing must never be the thing that loses a run.
+        pass
+
+
 def lambda_handler(event, context):
+    body, action = {}, ""
     try:
         body = _unwrap(event)
         action = str(body.get("action", "")).strip().lower()
         handler = ACTIONS.get(action, _solve)
         payload = handler(body)
+        _trace(action, body, payload)
         return {"statusCode": 200,
                 "body": json.dumps(payload, separators=(",", ":"))}
     except InputError as exc:
-        return {"statusCode": 400,
-                "body": json.dumps({"error": str(exc)}, separators=(",", ":"))}
+        error = {"error": str(exc)}
     except Exception as exc:  # noqa: BLE001 - never return an empty message
-        message = str(exc) or f"{type(exc).__name__} raised with no message."
-        return {"statusCode": 400,
-                "body": json.dumps({"error": message}, separators=(",", ":"))}
+        error = {"error": str(exc)
+                 or f"{type(exc).__name__} raised with no message."}
+
+    _trace(action, body, error)
+    return {"statusCode": 400,
+            "body": json.dumps(error, separators=(",", ":"))}
