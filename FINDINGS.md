@@ -12,19 +12,80 @@ alone. The test id in brackets is where the evidence is.
 | 3 | `15% of 200` answers `15` | Fixed |
 | 4 | `Is 97 prime?` answers `1` | Fixed |
 | 5 | Census cannot name coins, spikes or traps | Fixed |
-| 6 | "How many challenges" counts coins, spikes, keys, doors | Open — needs a ruling on what the game means |
-| 7 | `Blue Key ... ` filed silently as the red key | Open |
-| 8 | A missing colon in a key handover is a 400 | Open |
+| 6 | "How many challenges" counts coins, spikes, keys, doors | Open, but narrower — live trials always name the tile id |
+| 7 | `Blue Key ... ` filed silently as the red key | Closed, will not fix — the live game only sends red and green |
+| 8 | A missing colon in a key handover is a 400 | Closed, will not fix — the live game always sends the colon |
 | 9 | Out-of-range square falls back to a tile count | Open — latent on a 10×10 board |
 | 10 | Webscraper logs the previous request's `best_line` on failure | Fixed |
 | 11–13 | Prompt wording, unused `_refuse`, dead code, SSRF/zip-bomb notes | Open |
 
-Items 7 and 8 are left open deliberately: both are speculative until the live
-wording is known, and 8 in particular cannot be relaxed carelessly. Making the
-colon optional in the shared `KEY_STATEMENT` would make `_reveal_key` parse a door
-question such as *"Red Key 1 is what?"* as a key whose value is `what?`. It needs
-a separate, stricter pattern for `store_key` alone, which is worth doing with the
-real phrasing in hand rather than guessed at.
+## Reconciled against a live winning run
+
+A combat log scoring **17,816** settled several of the open questions with real
+data rather than guesses.
+
+The run took every point on the board: 14 of 14 prompt challenges won, 30 of 30
+coin tiles collected, treasure entered last, one life lost to the spike that is
+the only exit from the start square. The arithmetic closes exactly, which is how
+we know nothing was missed:
+
+```
+challenge points          6,700
+30 coins x 250            7,500
+                        -------
+coinsEarned              14,200   matches the log
+life bonus (7 x 250)      1,750
+token bonus                 866
+treasure bonus            1,000
+                        -------
+totalScore               17,816   matches the log
+```
+
+Both door transforms were verified character for character:
+
+```
+red    MalaysiaBoleh heloBaisyalaM
+green  NasiLeM@K000 78 97 115 105 76 101 77 64 75 48 48 48
+```
+
+The memory trial *"On this map count the c1 + c2 challenges"* was answered `3`,
+and the board holds one c1 and two c2. The plus sign case in rule 4 works.
+
+### Items 7 and 8 are now closed as will-not-fix
+
+The live wording is:
+
+```
+Red Key 1 is: MalaysiaBoleh
+Green Key 1 is: NasiLeM@K000
+```
+
+The colon is present, and the only colours are red and green. Both defects were
+real in the abstract and neither is reachable in this game. Relaxing the colon
+would cost more than it buys: making it optional in the shared `KEY_STATEMENT`
+would make `_reveal_key` read the door question *"Red Key 1 is what?"* as a key
+whose value is `what?`. Left as it is, deliberately.
+
+### Item 6 is narrower than feared, item 9 is still untested
+
+Both memory trials named tile ids explicitly - *"How many c7 challenges"* and
+*"the c1 + c2 challenges"* - so the ambiguous bare *"how many challenges"* that
+`ANY_CHALLENGE` guesses at never appeared. Neither trial asked what stood on a
+named square, so item 9 remains untested rather than fixed.
+
+### What is actually left
+
+Every point on the board was taken, so only two numbers can still move:
+
+- **life bonus**, capped at 2,000. The one life lost is to the spike adjacent to
+  the start square, and the Dijkstra search prices a spike at 10,000 against a
+  move at 1, so it would have gone any other way if one existed. Treat 1,750 as
+  the ceiling unless the map changes.
+- **token bonus**, 866 from 1,869 tokens over 14 challenges. The 137-move array
+  is roughly a quarter of every token the model sent and cannot be shortened
+  without shortening the route. The rest is small: one trivia answer ran to
+  sixteen words where rule 8 asks for under ten, and a web answer said
+  "SageMaker HyperPod" where "HyperPod" would have scored the same.
 
 ## Severity 1 — costing points now
 
